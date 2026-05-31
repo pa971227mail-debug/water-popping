@@ -1,0 +1,404 @@
+
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>물방울 터트리기 신체놀이</title>
+    <style>
+        body {
+            margin: 0;
+            padding: 0;
+            background-color: #b3e5fc; /* 시원한 하늘색 배경 */
+            display: flex;
+            justify-content: center;
+            align-items: center;
+            height: 100vh;
+            font-family: 'Malgun Gothic', '맑은 고딕', sans-serif;
+            overflow: hidden;
+        }
+
+        /* 16:9 비율 유지 (유치원 전자칠판 및 태블릿 최적화) */
+        #game-container {
+            position: relative;
+            width: 100vw;
+            max-width: calc(100vh * 16 / 9);
+            aspect-ratio: 16 / 9;
+            background-color: #000;
+            box-shadow: 0 10px 30px rgba(0,0,0,0.3);
+            border-radius: 20px;
+            overflow: hidden;
+        }
+
+        video { display: none; }
+
+        canvas {
+            position: absolute;
+            top: 0; left: 0;
+            width: 100%; height: 100%;
+            transform: scaleX(-1); /* 거울 모드 (좌우 반전) */
+            object-fit: cover;
+        }
+
+        /* 물속 느낌을 주는 푸른빛 오버레이 효과 */
+        #water-overlay {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: linear-gradient(to bottom, rgba(224, 247, 250, 0.2), rgba(2, 119, 189, 0.3));
+            pointer-events: none;
+            z-index: 5;
+        }
+
+        #ui-layer {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            pointer-events: none;
+            display: flex;
+            justify-content: space-between;
+            padding: 2vw;
+            box-sizing: border-box;
+            z-index: 10;
+        }
+
+        .info-box {
+            background: rgba(255, 255, 255, 0.9);
+            padding: 1vw 2vw;
+            border-radius: 50px;
+            font-size: 2vw;
+            font-weight: bold;
+            color: #0277bd;
+            box-shadow: 0 4px 10px rgba(0,0,0,0.2);
+            border: 3px solid #81d4fa;
+            height: fit-content;
+        }
+
+        #start-screen {
+            position: absolute;
+            top: 0; left: 0; width: 100%; height: 100%;
+            background: rgba(225, 245, 254, 0.95);
+            display: flex;
+            flex-direction: column;
+            justify-content: center;
+            align-items: center;
+            z-index: 20;
+            text-align: center;
+        }
+
+        #start-screen h1 {
+            color: #01579b;
+            font-size: 4vw;
+            margin-bottom: 2vw;
+            text-shadow: 2px 2px 4px rgba(255,255,255,0.8);
+        }
+
+        #start-screen p {
+            font-size: 2vw;
+            color: #0277bd;
+            margin-bottom: 3vw;
+        }
+
+        .action-btn {
+            padding: 1.5vw 4vw;
+            font-size: 2.5vw;
+            font-weight: bold;
+            background: linear-gradient(135deg, #4fc3f7, #0288d1);
+            color: white;
+            border: none;
+            border-radius: 50px;
+            cursor: pointer;
+            pointer-events: auto;
+            box-shadow: 0 8px 20px rgba(2, 136, 209, 0.4);
+            transition: transform 0.2s, box-shadow 0.2s;
+        }
+
+        .action-btn:hover {
+            transform: scale(1.05) translateY(-5px);
+            box-shadow: 0 12px 25px rgba(2, 136, 209, 0.6);
+        }
+    </style>
+    
+    <!-- 구글 MediaPipe 라이브러리 로드 -->
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/camera_utils/camera_utils.js" crossorigin="anonymous"></script>
+    <script src="https://cdn.jsdelivr.net/npm/@mediapipe/hands/hands.js" crossorigin="anonymous"></script>
+</head>
+<body>
+
+<!-- 배경음악 오디오 태그 -->
+<!-- 선생님의 MP3 파일로 변경하시려면 src 안의 주소를 "bgm.mp3" 등으로 수정하세요. -->
+<audio id="bgm" loop src="https://actions.google.com/sounds/v1/water/air_release_underwater.ogg"></audio>
+
+<div id="game-container">
+    <video id="video" autoplay playsinline></video>
+    <canvas id="output_canvas"></canvas>
+    <div id="water-overlay"></div>
+    
+    <div id="ui-layer">
+        <div class="info-box" id="score-display">터트린 물방울: 0개</div>
+        <div class="info-box" id="time-display">남은 시간: 30초</div>
+    </div>
+
+    <div id="start-screen">
+        <h1>💧 시원한 물방울 터트리기! 💧</h1>
+        <p>카메라 앞에서 손을 움직여<br>떨어지는 물방울을 톡톡 터트려보세요!</p>
+        <button class="action-btn" id="start-btn">놀이 시작하기</button>
+    </div>
+</div>
+
+<script>
+    const videoElement = document.getElementById('video');
+    const canvasElement = document.getElementById('output_canvas');
+    const canvasCtx = canvasElement.getContext('2d');
+    const bgmAudio = document.getElementById('bgm');
+    bgmAudio.volume = 0.4; // 배경음악 볼륨 (0.0 ~ 1.0)
+    
+    let isPlaying = false;
+    let score = 0;
+    let timeLeft = 30;
+    let waterDrops = [];
+    let particles = [];
+    let handLandmarks = [];
+    let timerInterval;
+    
+    // Web Audio API를 활용한 '톡' 터지는 효과음 (파일 없이 브라우저 자체 생성)
+    const AudioContext = window.AudioContext || window.webkitAudioContext;
+    const audioCtx = new AudioContext();
+
+    function playPopSound() {
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        const osc = audioCtx.createOscillator();
+        const gainNode = audioCtx.createGain();
+        
+        osc.type = 'sine';
+        // 더 '탁!' 터지는 경쾌한 소리를 위해 시작 주파수를 높이고 더 빠르게 감소시킵니다.
+        osc.frequency.setValueAtTime(1200, audioCtx.currentTime); 
+        osc.frequency.exponentialRampToValueAtTime(100, audioCtx.currentTime + 0.1); 
+        
+        gainNode.gain.setValueAtTime(1.0, audioCtx.currentTime); // 소리를 조금 더 크게
+        gainNode.gain.exponentialRampToValueAtTime(0.01, audioCtx.currentTime + 0.1); // 더 짧게 끊어지도록
+        
+        osc.connect(gainNode);
+        gainNode.connect(audioCtx.destination);
+        
+        osc.start();
+        osc.stop(audioCtx.currentTime + 0.1);
+    }
+
+    // --- 물방울 이미지 준비 ---
+    // 실제 이미지 파일(.png)을 사용하려면 아래 dropImg.src = 'waterdrop.png'; 로 변경하시면 됩니다.
+    // 여기서는 테스트를 위해 SVG 코드를 데이터 주소로 변환하여 고화질 이미지를 즉시 생성합니다.
+    const dropImg = new Image();
+    const svgData = `
+    <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100">
+        <defs>
+            <radialGradient id="grad" cx="30%" cy="30%" r="70%">
+                <stop offset="0%" stop-color="#ffffff" stop-opacity="0.9"/>
+                <stop offset="40%" stop-color="#81d4fa" stop-opacity="0.6"/>
+                <stop offset="100%" stop-color="#0288d1" stop-opacity="0.8"/>
+            </radialGradient>
+        </defs>
+        <path d="M50 5 C50 5 15 50 15 70 A 35 35 0 0 0 85 70 C 85 50 50 5 50 5 Z" fill="url(#grad)" />
+        <ellipse cx="40" cy="25" rx="10" ry="15" fill="#ffffff" opacity="0.6" transform="rotate(-30 40 25)" />
+    </svg>`;
+    dropImg.src = 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svgData);
+
+    // 파티클(터지는 물보라) 클래스
+    class Particle {
+        constructor(x, y) {
+            this.x = x;
+            this.y = y;
+            // 파티클이 터지는 속도를 높여서 확 퍼지는 느낌 강조
+            this.vx = (Math.random() - 0.5) * 25; 
+            this.vy = (Math.random() - 0.5) * 25;
+            this.radius = Math.random() * 8 + 3; // 파티클 크기도 약간 키움
+            this.life = 1.0; 
+        }
+        update() {
+            this.x += this.vx;
+            this.y += this.vy;
+            // 중력 효과를 살짝 주어 물방울이 자연스럽게 아래로 떨어지게 함
+            this.vy += 1.5; 
+            this.life -= 0.05; 
+        }
+        draw() {
+            if (this.life <= 0) return;
+            canvasCtx.beginPath();
+            canvasCtx.arc(this.x, this.y, this.radius, 0, Math.PI * 2);
+            // 흰색과 하늘색이 섞여서 터지도록 색상 다양화
+            canvasCtx.fillStyle = Math.random() > 0.5 ? `rgba(255, 255, 255, ${this.life})` : `rgba(129, 212, 250, ${this.life})`;
+            canvasCtx.fill();
+        }
+    }
+
+    // 물방울 객체 클래스
+    class WaterDrop {
+        constructor() {
+            // 물방울 크기를 아주 작은 것부터 큰 것까지 다양하게 설정
+            this.radius = Math.random() * 60 + 15; 
+            this.x = Math.random() * (canvasElement.width - this.radius*2) + this.radius;
+            this.y = -this.radius * 2;
+            // 떨어지는 속도를 훨씬 더 빠르게 수정 (기존: 7~13 -> 변경: 10~20)
+            this.speed = Math.random() * 10 + 10; 
+            this.isPopped = false;
+        }
+
+        draw() {
+            if (this.isPopped) return;
+            // 준비된 물방울 이미지를 그림
+            canvasCtx.drawImage(dropImg, this.x - this.radius, this.y - this.radius, this.radius * 2, this.radius * 2);
+        }
+
+        update() {
+            this.y += this.speed;
+        }
+    }
+
+    // 구글 MediaPipe Hands 초기화
+    const hands = new Hands({locateFile: (file) => {
+        return `https://cdn.jsdelivr.net/npm/@mediapipe/hands/${file}`;
+    }});
+    
+    hands.setOptions({
+        maxNumHands: 2, 
+        modelComplexity: 1,
+        minDetectionConfidence: 0.5,
+        minTrackingConfidence: 0.5
+    });
+
+    hands.onResults((results) => {
+        handLandmarks = results.multiHandLandmarks;
+    });
+
+    // 카메라 초기화
+    const camera = new Camera(videoElement, {
+        onFrame: async () => {
+            await hands.send({image: videoElement});
+            drawGame();
+        },
+        width: 1280,
+        height: 720
+    });
+
+    // 메인 게임 루프
+    function drawGame() {
+        canvasElement.width = videoElement.videoWidth;
+        canvasElement.height = videoElement.videoHeight;
+        
+        canvasCtx.clearRect(0, 0, canvasElement.width, canvasElement.height);
+        
+        // 1. 카메라 배경 그리기
+        canvasCtx.drawImage(videoElement, 0, 0, canvasElement.width, canvasElement.height);
+
+        if (!isPlaying) return;
+
+        // 2. 물방울 생성 (기존 0.08에서 0.25로 훨씬 더 많이 떨어지도록 확률 대폭 증가)
+        if (Math.random() < 0.25) { 
+            waterDrops.push(new WaterDrop());
+        }
+
+        // 3. 파티클(물보라) 렌더링
+        for (let i = particles.length - 1; i >= 0; i--) {
+            particles[i].update();
+            particles[i].draw();
+            if (particles[i].life <= 0) {
+                particles.splice(i, 1);
+            }
+        }
+
+        // 4. 물방울 이동 및 충돌 검사
+        for (let i = waterDrops.length - 1; i >= 0; i--) {
+            let drop = waterDrops[i];
+            drop.update();
+            drop.draw();
+
+            // 바닥에 닿으면 제거
+            if (drop.y > canvasElement.height + drop.radius) {
+                waterDrops.splice(i, 1);
+                continue;
+            }
+
+            // 충돌 검사
+            if (handLandmarks && handLandmarks.length > 0) {
+                for (const landmarks of handLandmarks) {
+                    // 손가락 끝부분 관절들만 주로 판정 (엄지, 검지, 중지, 약지, 소지)
+                    const tips = [4, 8, 12, 16, 20];
+                    let hit = false;
+                    
+                    for (const index of tips) {
+                        const point = landmarks[index];
+                        // 좌우 반전된 캔버스에 맞게 좌표 변환
+                        const px = (1 - point.x) * canvasElement.width; 
+                        const py = point.y * canvasElement.height;
+                        
+                        const dist = Math.hypot(px - drop.x, py - drop.y);
+                        
+                        if (dist < drop.radius * 1.2) { // 판정 범위를 약간 넓게
+                            hit = true;
+                            break;
+                        }
+                    }
+
+                    if (hit) {
+                        drop.isPopped = true;
+                        playPopSound(); // 터지는 소리
+                        
+                        // 파티클 생성 개수를 늘려(10개->25개) 더 풍성하게 터지는 느낌 구현
+                        for(let p=0; p<25; p++) {
+                            particles.push(new Particle(drop.x, drop.y));
+                        }
+
+                        score += 1;
+                        document.getElementById('score-display').innerText = `터트린 물방울: ${score}개`;
+                        waterDrops.splice(i, 1);
+                        break; 
+                    }
+                }
+            }
+        }
+    }
+
+    // 놀이 시작 이벤트
+    document.getElementById('start-btn').addEventListener('click', () => {
+        document.getElementById('start-screen').style.display = 'none';
+        
+        // 오디오 컨텍스트 및 BGM 재생 (브라우저 정책상 클릭 후 재생 필수)
+        if (audioCtx.state === 'suspended') audioCtx.resume();
+        bgmAudio.play().catch(e => console.log("BGM 재생 오류:", e));
+
+        score = 0;
+        timeLeft = 30; // 30초 게임
+        waterDrops = [];
+        particles = [];
+        document.getElementById('score-display').innerText = `터트린 물방울: 0개`;
+        document.getElementById('time-display').innerText = `남은 시간: 30초`;
+        
+        camera.start();
+        isPlaying = true;
+
+        timerInterval = setInterval(() => {
+            timeLeft--;
+            document.getElementById('time-display').innerText = `남은 시간: ${timeLeft}초`;
+            
+            if (timeLeft <= 0) {
+                clearInterval(timerInterval);
+                isPlaying = false;
+                bgmAudio.pause(); // BGM 멈춤
+                bgmAudio.currentTime = 0;
+                
+                // 결과 화면 표시
+                const startScreen = document.getElementById('start-screen');
+                startScreen.style.display = 'flex';
+                startScreen.innerHTML = `
+                    <h1>🎉 앗, 시원해! 🎉</h1>
+                    <p style="font-size: 3vw;">우와! 물방울을 <strong>${score}</strong>개나 터트렸어요!</p>
+                    <button class="action-btn" id="restart-btn">다시 하기</button>
+                `;
+                
+                document.getElementById('restart-btn').addEventListener('click', () => {
+                    location.reload(); 
+                });
+            }
+        }, 1000);
+    });
+</script>
+
+</body>
+</html>
